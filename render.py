@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""Daily Brief - step 3: validate brief.json, render Markdown + HTML, update history, push to WeChat & GitHub.
+"""Daily Brief - step 3: validate brief.json, render Markdown + HTML, update history, push to WeChat / Email & GitHub.
 
-usage: python3 render.py [YYYY-MM-DD] [--push] [--git-push]
+usage: python3 render.py [YYYY-MM-DD] [--push] [--email-push] [--git-push]
 """
 import html
 import json
 import os
 import re
+import smtplib
+import ssl
 import subprocess
 import sys
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
+from email.utils import formataddr, formatdate, make_msgid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -355,17 +359,167 @@ def push_pushplus(b, raw, L, token):
     return False
 
 
-def push(b, raw, L):
+# ---------------------------------------------------------------- email push (SMTP HTML)
+SMTP_PRESETS = {
+    "qq.com": ("smtp.qq.com", 465),
+    "foxmail.com": ("smtp.qq.com", 465),
+    "163.com": ("smtp.163.com", 465),
+    "126.com": ("smtp.126.com", 465),
+    "yeah.net": ("smtp.yeah.net", 465),
+    "gmail.com": ("smtp.gmail.com", 465),
+    "icloud.com": ("smtp.mail.me.com", 587),
+    "me.com": ("smtp.mail.me.com", 587),
+    "outlook.com": ("smtp-mail.outlook.com", 587),
+    "hotmail.com": ("smtp-mail.outlook.com", 587),
+}
+
+
+def email_html(b, raw, L):
+    def pct_inline(x):
+        if x is None:
+            return '<span style="color:#888888">—</span>'
+        if x > 0.005:
+            return f'<span style="color:#d93025;font-weight:600">{x:+.2f}%</span>'
+        if x < -0.005:
+            return f'<span style="color:#188038;font-weight:600">{x:+.2f}%</span>'
+        return f'<span style="color:#888888">{x:+.2f}%</span>'
+
+    def card(it, hl=False):
+        border = "border:1px solid #e5e5ea;border-left:4px solid #f5a623;" if hl else "border:1px solid #e5e5ea;"
+        tag = (f'<span style="display:inline-block;font-size:12px;padding:1px 8px;border-radius:99px;'
+               f'background:#f2f2f7;color:#6e6e73;margin-right:6px">{e(SEC_NAME[it["section"]])}</span>') if hl else ""
+        fu = '<span style="color:#f5a623;font-weight:600">🔄 后续 · </span>' if it.get("followup") else ""
+        links = "".join(
+            f'<a href="{e(l["url"])}" style="color:#2f6fed;text-decoration:none;margin-right:10px">{e(l["title"])} ↗</a>'
+            for l in L(it)
+        )
+        return (
+            f'<div style="background:#ffffff;{border}border-radius:10px;padding:13px 16px;margin:10px 0">'
+            f'<div style="font-size:16px;font-weight:600;line-height:1.45;margin-bottom:6px;color:#1d1d1f">{tag}{fu}{e(it["title"])}</div>'
+            f'<div style="font-size:15px;line-height:1.65;color:#2c2c2e;margin-bottom:8px">{e(it["summary"])}</div>'
+            f'<div style="background:#eef3fd;border-radius:7px;padding:6px 10px;font-size:14px;line-height:1.55;color:#1d1d1f">💡 {e(it["why"])}</div>'
+            f'<div style="font-size:12.5px;color:#6e6e73;margin-top:8px">{links}</div>'
+            f'</div>'
+        )
+
+    out = [
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"></head>'
+        '<body style="margin:0;padding:0;background:#f7f7f5;color:#1d1d1f;'
+        'font-family:-apple-system,BlinkMacSystemFont,\'PingFang SC\',\'Helvetica Neue\',Arial,sans-serif">'
+        '<div style="max-width:760px;margin:0 auto;padding:24px 16px 48px">',
+        f'<h1 style="font-size:24px;margin:0;color:#1d1d1f">🌐 每日全球简报</h1>'
+        f'<div style="color:#6e6e73;font-size:13.5px;margin-top:4px">{date_label(b["date"])} · '
+        f'<a href="https://github.com/lei-xy24/Daily-Global-Brief/tree/main/briefs" style="color:#2f6fed;text-decoration:none">GitHub 往期归档</a></div>',
+        '<h2 style="font-size:18px;margin:24px 0 10px;color:#1d1d1f">📌 今日三句话</h2>'
+        '<ul style="background:#ffffff;border:1px solid #e5e5ea;border-left:4px solid #2f6fed;border-radius:10px;'
+        'padding:12px 18px 12px 32px;margin:0;line-height:1.65;font-size:15px">'
+        + "".join(f'<li style="margin:4px 0">{e(s)}</li>' for s in b["tldr"]) + '</ul>',
+        '<h2 style="font-size:18px;margin:26px 0 10px;color:#1d1d1f">🔥 头条</h2>'
+        + "".join(card(it, hl=True) for it in b["headlines"]),
+        '<h2 style="font-size:18px;margin:26px 0 10px;color:#1d1d1f">📊 市场面板</h2>',
+    ]
+    if b.get("market_comment"):
+        out.append(f'<div style="color:#6e6e73;font-size:14.5px;margin-bottom:8px;line-height:1.6">{e(b["market_comment"])}</div>')
+    m = raw["market"]
+    for g, label in MARKET_GROUPS:
+        if m.get(g):
+            pills = "".join(
+                f'<span style="display:inline-block;background:#ffffff;border:1px solid #e5e5ea;border-radius:8px;'
+                f'padding:6px 10px;margin:0 6px 6px 0;font-size:13.5px">'
+                f'<b style="font-weight:500;color:#1d1d1f">{e(x["name"])}</b> '
+                f'<span style="color:#3a3a3c">{fmt_price(x["price"])}</span> {pct_inline(x["change_pct"])}</span>'
+                for x in m[g]
+            )
+            out.append(f'<div style="font-size:12.5px;color:#6e6e73;margin:10px 0 5px">{e(label)}</div><div>{pills}</div>')
+    for k, name in SECTIONS:
+        lst = b["sections"].get(k) or []
+        if lst:
+            out.append(f'<h2 style="font-size:18px;margin:26px 0 10px;color:#1d1d1f">{e(name)}</h2>' + "".join(card(it) for it in lst))
+    if b.get("calendar"):
+        out.append(
+            '<h2 style="font-size:18px;margin:26px 0 10px;color:#1d1d1f">📅 未来几天值得关注</h2>'
+            '<ul style="background:#ffffff;border:1px solid #e5e5ea;border-radius:10px;padding:12px 18px 12px 32px;'
+            'margin:0;font-size:14.5px;line-height:1.65">'
+            + "".join(f'<li style="margin:4px 0"><b>{e(c["when"])}</b> {e(c["event"])}</li>' for c in b["calendar"])
+            + '</ul>'
+        )
+    out.append(
+        f'<div style="color:#8e8e93;font-size:12px;margin-top:34px;text-align:center">'
+        f'自动生成于 {datetime.now(TZ).strftime("%Y-%m-%d %H:%M")} · 信源 {len(raw["status"])} 个 · 原始条目 {len(raw["items"])} 条</div>'
+        '</div></body></html>'
+    )
+    return "".join(out)
+
+
+def push_email(b, raw, L, cfg):
+    sender = (cfg.get("sender") or "").strip()
+    password = (cfg.get("password") or "").strip()
+    if re.fullmatch(r"[a-zA-Z]{4}(?: [a-zA-Z]{4}){3}", password):
+        password = password.replace(" ", "")  # handle grouped 16-char app passwords
+    raw_to = cfg.get("to") or sender
+    if isinstance(raw_to, str):
+        recipients = [x.strip() for x in re.split(r"[,;]", raw_to) if x.strip()]
+    else:
+        recipients = [str(x).strip() for x in raw_to if str(x).strip()]
+    if not recipients:
+        recipients = [sender]
+    domain = sender.rsplit("@", 1)[-1].lower() if "@" in sender else ""
+    default_host, default_port = SMTP_PRESETS.get(domain, ("", 465))
+    host = (cfg.get("smtp_host") or default_host).strip()
+    port = int(cfg.get("smtp_port") or default_port)
+    if not host:
+        print(f"[push] Email FAILED: unknown domain '{domain}', please set email.smtp_host in config/secrets.json")
+        return False
+
+    msg = EmailMessage()
+    msg["Subject"] = f"🌐 每日全球简报 {b['date']}｜{b['headlines'][0]['title']}"
+    msg["From"] = formataddr(("每日全球简报", sender))
+    msg["To"] = ", ".join(recipients)
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain=domain or "dailybrief.local")
+    msg.set_content(render_md(b, raw, L))
+    msg.add_alternative(email_html(b, raw, L), subtype="html")
+
+    ctx = ssl.create_default_context()
+    try:
+        if port == 465:
+            with smtplib.SMTP_SSL(host, port, timeout=30, context=ctx) as s:
+                s.login(sender, password)
+                s.send_message(msg)
+        else:
+            with smtplib.SMTP(host, port, timeout=30) as s:
+                s.ehlo()
+                s.starttls(context=ctx)
+                s.ehlo()
+                s.login(sender, password)
+                s.send_message(msg)
+        print(f"[push] ok, Email sent to {', '.join(recipients)} via {host}:{port}")
+        return True
+    except Exception as ex:
+        print(f"[push] Email FAILED ({host}:{port}): {type(ex).__name__}: {ex}")
+        return False
+
+
+def push(b, raw, L, email_only=False):
     sp = ROOT / "config" / "secrets.json"
     secrets = json.loads(sp.read_text("utf-8")) if sp.exists() else {}
-    sc_key = secrets.get("serverchan_sendkey", "").strip()
-    pp_token = secrets.get("pushplus_token", "").strip()
-    if not sc_key and not pp_token:
-        print("[push] skipped: no serverchan_sendkey in config/secrets.json")
+    sc_key = "" if email_only else secrets.get("serverchan_sendkey", "").strip()
+    pp_token = "" if email_only else secrets.get("pushplus_token", "").strip()
+    em_cfg = secrets.get("email") if isinstance(secrets.get("email"), dict) else {}
+    has_email = bool((em_cfg.get("sender") or "").strip() and (em_cfg.get("password") or "").strip())
+    if email_only and not has_email:
+        print("[push] skipped: email.sender / email.password not configured in config/secrets.json")
+        return True
+    if not sc_key and not pp_token and not has_email:
+        print("[push] skipped: no push credentials configured in config/secrets.json")
         return True
     ok = True
     if sc_key:
-        ok = push_serverchan(b, raw, L, sc_key) and ok
+        sc_ok = push_serverchan(b, raw, L, sc_key)
+        ok = ok and sc_ok
+    if has_email:
+        em_ok = push_email(b, raw, L, em_cfg)
+        ok = ok and em_ok
     if pp_token:
         pp_ok = push_pushplus(b, raw, L, pp_token)
         ok = ok and pp_ok
@@ -462,6 +616,8 @@ def main():
     ok = True
     if "--push" in sys.argv:
         ok = push(b, raw, L) and ok
+    elif "--email-push" in sys.argv:
+        ok = push(b, raw, L, email_only=True) and ok
     if "--push" in sys.argv or "--git-push" in sys.argv:
         git_ok = git_push(day)
         ok = ok and git_ok
