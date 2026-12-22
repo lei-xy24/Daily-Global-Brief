@@ -38,7 +38,7 @@
 ## 5. 当前状态（2026-12-23）
 - ✅ 第一期已生成（41 条），见 `briefs/2026-12-23.html`，并已配置自动 `git push` 归档至 GitHub（`git@github.com:lei-xy24/Daily-Global-Brief.git`）
 - ✅ 定时任务已创建（采用晚上正常合盖、早上开盖唤醒自动补跑的方式），**默认是关闭的**，需要用户在 Automations 页面点 Enable
-- ⏳ Server酱 SendKey 未配置（`config/secrets.json` 中 `serverchan_sendkey` 为空）→ 配置后跑一次 `python3 "/Users/mac/Desktop/AI 晨报/render.py" 2026-12-23 --push` 测试推送
+- ✅ Server酱微信推送已配置并测试通过（密钥保存在本地 `config/secrets.json`，已排除在 Git 之外）
 - ⏳ 项目路径含空格，定时任务的权限授权（command 授权）还没在真实定时运行中验证过 → 建议开启后在 Automations 页面点一次 Run Now，确认没有命令被自动拒绝
 
 ## 6. 后续想法（未做）
