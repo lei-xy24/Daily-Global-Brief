@@ -15,7 +15,7 @@
 | 语言 | 中文撰写，专有名词保留英文，优先引用英文一手信源 |
 | 时间 | 每天 07:15 开始运行（cron `CRON_TZ=Asia/Shanghai 15 7 * * *`），约 07:30 送达。选这个时间是因为能带上隔夜美股收盘 |
 | 运行方式 | Antigravity 定时任务，用用户自己的额度，不另配 API Key |
-| 交付 | 本地网页（`briefs/latest.html`、往期 `index.html`）+ GitHub 自动归档（`lei-xy24/Daily-Global-Brief`）+ PushPlus 微信推送 |
+| 交付 | 本地网页（`briefs/latest.html`、往期 `index.html`）+ GitHub 自动归档（`lei-xy24/Daily-Global-Brief`）+ Server酱微信推送（兼容 PushPlus） |
 | 关注列表 | 标普/纳指/道指/上证/恒指/日经/VIX；NVDA TSLA AAPL MSFT GOOGL META AMZN TSM；美10年期国债收益率、美元指数、美元/人民币、黄金、原油；BTC ETH SOL |
 | 涨跌颜色 | 中国习惯：红涨绿跌 |
 
@@ -38,7 +38,7 @@
 ## 5. 当前状态（2026-12-23）
 - ✅ 第一期已生成（41 条），见 `briefs/2026-12-23.html`，并已配置自动 `git push` 归档至 GitHub（`git@github.com:lei-xy24/Daily-Global-Brief.git`）
 - ✅ 定时任务已创建（采用晚上正常合盖、早上开盖唤醒自动补跑的方式），**默认是关闭的**，需要用户在 Automations 页面点 Enable
-- ⏳ PushPlus token 未配置（`config/secrets.json` 为空）→ 配置后跑一次 `python3 "/Users/mac/Desktop/AI 晨报/render.py" 2026-12-23 --push` 测试推送
+- ⏳ Server酱 SendKey 未配置（`config/secrets.json` 中 `serverchan_sendkey` 为空）→ 配置后跑一次 `python3 "/Users/mac/Desktop/AI 晨报/render.py" 2026-12-23 --push` 测试推送
 - ⏳ 项目路径含空格，定时任务的权限授权（command 授权）还没在真实定时运行中验证过 → 建议开启后在 Automations 页面点一次 Run Now，确认没有命令被自动拒绝
 
 ## 6. 后续想法（未做）

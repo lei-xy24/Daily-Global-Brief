@@ -6,8 +6,10 @@ usage: python3 render.py [YYYY-MM-DD] [--push] [--git-push]
 import html
 import json
 import os
+import re
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -220,7 +222,80 @@ def render_index(out_dir):
         + "".join(rows) + "</div></body></html>", "utf-8")
 
 
-# ---------------------------------------------------------------- push (PushPlus -> WeChat)
+# ---------------------------------------------------------------- push (Server酱 / PushPlus -> WeChat)
+def serverchan_md(b, raw, L, compact=False, no_links=False):
+    def best_link(it):  # one short link per item: prefer direct links over long Google News redirects
+        links = sorted(L(it), key=lambda l: ("news.google.com" in l["url"], len(l["url"])))
+        return f" · [{links[0]['title']}]({links[0]['url']})" if links and not no_links else ""
+
+    def item(it, n=None, section_tag=False, short=False):
+        a = best_link(it)
+        fu = "🔄 后续 · " if it.get("followup") else ""
+        if short:
+            return f"- **{fu}{it['title']}**{a}"
+        head = f"{n}. " if n else ""
+        tag = f"`{SEC_NAME[it['section']]}` " if section_tag else ""
+        return f"**{head}{fu}{it['title']}**  \n{tag}{it['summary']}  \n> 💡 {it['why']}{a}\n"
+
+    out = ["## 📌 今日三句话", ""] + [f"- {s}" for s in b["tldr"]] + ["", "## 🔥 头条", ""]
+    for n, it in enumerate(b["headlines"], 1):
+        out.append(item(it, n=n, section_tag=True))
+    out += ["## 📊 市场面板", ""]
+    if b.get("market_comment"):
+        out += [f"> {b['market_comment']}", ""]
+    m = raw["market"]
+    for g, label in MARKET_GROUPS:
+        if m.get(g):
+            out.append(f"**{label}**：" + " ｜ ".join(f"{x['name']} {fmt_price(x['price'])} {pct_md(x['change_pct'])}" for x in m[g]))
+            out.append("")
+    for k, name in SECTIONS:
+        lst = b["sections"].get(key := k) or []
+        if lst:
+            out += [f"## {name}", ""]
+            for it in lst:
+                out.append(item(it, short=compact))
+            if compact:
+                out.append("")
+    if b.get("calendar"):
+        out += ["## 📅 未来几天值得关注", ""] + [f"- **{c['when']}** {c['event']}" for c in b["calendar"]] + [""]
+    out.append("---\n[📂 GitHub 往期归档](https://github.com/lei-xy24/Daily-Global-Brief/tree/main/briefs)")
+    return "\n".join(out)
+
+
+def push_serverchan(b, raw, L, sendkey):
+    desp = serverchan_md(b, raw, L)
+    for kw in ({"compact": True}, {"compact": True, "no_links": True}):
+        if len(desp.encode("utf-8")) <= 30000:
+            break
+        desp = serverchan_md(b, raw, L, **kw)
+        print(f"[push] ServerChan payload too large, falling back to {kw} ({len(desp.encode('utf-8'))} bytes)")
+    title = f"🌐简报 {b['date'][5:]}｜{b['headlines'][0]['title']}"[:32]
+    short = (" ｜ ".join(b["tldr"]))[:64]
+    m_sc3 = re.match(r"^sctp(\d+)t", sendkey, re.I)
+    url = f"https://{m_sc3.group(1)}.push.ft07.com/send/{sendkey}.send" if m_sc3 else f"https://sctapi.ftqq.com/{sendkey}.send"
+    body = json.dumps({"title": title, "desp": desp, "short": short}).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=body,
+        headers={"Content-Type": "application/json; charset=utf-8", "User-Agent": "Mozilla/5.0 (DailyGlobalBrief)"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            res = json.loads(r.read())
+    except urllib.error.HTTPError as ex:
+        detail = ex.read().decode("utf-8", "replace")[:200]
+        print(f"[push] ServerChan FAILED: HTTP {ex.code}: {detail}")
+        return False
+    except Exception as ex:
+        print(f"[push] ServerChan FAILED: {type(ex).__name__}: {ex}")
+        return False
+    if res.get("code") == 0:
+        data = res.get("data") or {}
+        print(f"[push] ok, ServerChan pushid {data.get('pushid', 'sent')}")
+        return True
+    print(f"[push] ServerChan FAILED: {res}")
+    return False
+
+
 PUSH_CSS = ("<style>.c{border-left:3px solid #f5a623;padding-left:8px}.s{border-left:3px solid #ddd;padding-left:8px}"
             "i{color:#2f6fed;font-style:normal}a{color:#888;font-size:13px}.up{color:#d93025}.down{color:#188038}.flat{color:#888}"
             "h3{margin:16px 0 4px}</style>")
@@ -257,12 +332,7 @@ def push_html(b, raw, L, compact=False, no_links=False):
     return "".join(p)
 
 
-def push(b, raw, L):
-    sp = ROOT / "config" / "secrets.json"
-    token = json.loads(sp.read_text("utf-8")).get("pushplus_token", "").strip() if sp.exists() else ""
-    if not token:
-        print("[push] skipped: no pushplus_token in config/secrets.json")
-        return True
+def push_pushplus(b, raw, L, token):
     content = push_html(b, raw, L)
     for kw in ({"compact": True}, {"compact": True, "no_links": True}):
         if len(content) <= 19500:
@@ -276,13 +346,30 @@ def push(b, raw, L):
         with urllib.request.urlopen(req, timeout=30) as r:
             res = json.loads(r.read())
     except Exception as ex:
-        print(f"[push] FAILED: {type(ex).__name__}: {ex}")
+        print(f"[push] PushPlus FAILED: {type(ex).__name__}: {ex}")
         return False
     if res.get("code") == 200:
         print(f"[push] ok, PushPlus message id {res.get('data')}")
         return True
-    print(f"[push] FAILED: {res}")
+    print(f"[push] PushPlus FAILED: {res}")
     return False
+
+
+def push(b, raw, L):
+    sp = ROOT / "config" / "secrets.json"
+    secrets = json.loads(sp.read_text("utf-8")) if sp.exists() else {}
+    sc_key = secrets.get("serverchan_sendkey", "").strip()
+    pp_token = secrets.get("pushplus_token", "").strip()
+    if not sc_key and not pp_token:
+        print("[push] skipped: no serverchan_sendkey in config/secrets.json")
+        return True
+    ok = True
+    if sc_key:
+        ok = push_serverchan(b, raw, L, sc_key) and ok
+    if pp_token:
+        pp_ok = push_pushplus(b, raw, L, pp_token)
+        ok = ok and pp_ok
+    return ok
 
 
 # ---------------------------------------------------------------- git sync (GitHub archive)

@@ -9,7 +9,7 @@ fetch.py（31 个 RSS 源 + 实时行情）
   → data/raw/D.digest.md（约 700 条原始新闻）
   → AI 编辑（Antigravity 定时任务，按 EDITORIAL.md 筛选、聚类、点评）
   → data/briefs/D.brief.json
-  → render.py → briefs/D.html / D.md + PushPlus 微信推送 + 自动 git push 到 GitHub 归档
+  → render.py → briefs/D.html / D.md + Server酱微信推送 + 自动 git push 到 GitHub 归档
 ```
 
 ## 文件说明
@@ -18,7 +18,7 @@ fetch.py（31 个 RSS 源 + 实时行情）
 |---|---|---|
 | `EDITORIAL.md` | **AI 编辑手册**：收什么、不收什么、每板块几条、写作风格 | ✅ 经常改，调简报口味就改这里 |
 | `config/sources.json` | 新闻源列表 + 行情关注列表 | ✅ 想加减信源或股票时改 |
-| `config/secrets.json` | PushPlus token（不要分享） | 填一次 |
+| `config/secrets.json` | Server酱 `serverchan_sendkey`（不要分享） | 填一次 |
 | `fetch.py` | 抓取新闻和行情（只用标准库） | 一般不用 |
 | `render.py` | 校验、渲染网页、更新 7 天记忆、微信推送 & GitHub 归档 | 一般不用 |
 | `briefs/` | 产出：`latest.html` 是最新一期，`index.html` 是往期 | 看 |
